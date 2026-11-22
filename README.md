@@ -15,31 +15,30 @@ Ordinary tap-to-click continues to behave normally.
 ## How click and tap are separated
 
 The kernel reports the mechanical switch as `BTN_LEFT` (event code **272**) and touch
-contact as `BTN_TOUCH` (code **330**). Input Remapper changes code 272 to the
+contact as `BTN_TOUCH` (code **330**). A persistent forwarding bridge changes code 272 to the
 otherwise-unused keyboard key `KEY_F24` (code 194). Xorg receives that evdev key as
 raw X11 keycode 202 (`194 + 8`), which the daemon grabs without requiring a keysym in
-the active keyboard layout. A higher-priority combination of `ABS_X` in the right
-half and `BTN_LEFT` is mapped to `KEY_F19` (189 / raw X11 keycode 197). One daemon
+the active keyboard layout. A physical press in the configured right-side region
+is mapped to `KEY_F19` (189 / raw X11 keycode 197). One daemon
 handles both keys so a finger crossing the midpoint while the switch is pressed
-cannot toggle both buttons. Code 330 is never remapped.
+cannot toggle both buttons. Code 330 is never remapped. While disabled, the bridge
+forwards the original mechanical button events too, so libinput handles ordinary
+clicks. Start, Stop, and Apply retain the same virtual trackpad and its settings.
 
 ## Requirements
 
 - an Ubuntu **X11** session (not Wayland);
-- Input Remapper, `gcc`, `make`, `pkg-config`, and Python 3;
+- Input Remapper (device discovery and legacy presets), `python3-evdev`, `pkexec`,
+  `xinput`, `gcc`, `make`, `pkg-config`, and Python 3;
 - development packages for Xlib, XInput, XTest, XFixes, Xext, and Xrender.
 
 ```sh
-sudo apt install input-remapper build-essential pkg-config \
+sudo apt install input-remapper python3-evdev pkexec xinput build-essential pkg-config \
   libx11-dev libxi-dev libxtst-dev libxfixes-dev libxext-dev libxrender-dev
 ```
 
-Make sure the Input Remapper service is running. Installing the package normally
-configures it; if needed:
-
-```sh
-sudo systemctl enable --now input-remapper
-```
+The normal launcher uses its own forwarding bridge. The Input Remapper service
+is needed only for legacy presets and the legacy end-to-end test suite.
 
 ## Set up, build, and run
 
@@ -88,12 +87,24 @@ INPUT_REMAPPER_DEVICE='Your Touchpad Name' ./setup.sh
 INPUT_REMAPPER_DEVICE='Your Touchpad Name' ./run.sh
 ```
 
-The launcher talks directly to Input Remapper's privileged D-Bus service. It does not
-use the CLI's local `/dev/input` scan, which can legitimately return no devices for an
-unprivileged desktop user.
+The first Start asks through `pkexec` for permission to open the selected device
+and create its virtual trackpad and trigger keyboard. The bridge then drops root
+privileges and runs as your desktop user. Later starts reuse it without another
+device handoff or authorization. Stop any older `run.sh` instance before using the
+new launcher; another remapper must not grab the same physical trackpad.
 
-Stop with Ctrl-C. The launcher stops its Input Remapper injection, and the daemon
-always releases a held left button when exiting.
+Stop with Ctrl-C. The launcher releases held buttons and restores ordinary clicks.
+The forwarding process remains ready even after the configurator quits. Its local
+control socket accepts only your user, with one active launcher per touchpad;
+losing that connection restores ordinary clicks. To explicitly destroy the retained
+devices and return to the physical trackpad, stop toggles and run:
+
+```sh
+/usr/bin/python3 tools/forwarding_bridge.py --shutdown
+```
+
+The next Start then needs a fresh bridge. The first setup/device handoff can still
+take time; subsequent mode and settings changes do not recreate the trackpad.
 
 The indicator is translucent blue by default. Customize it by passing daemon options
 through the launcher:
@@ -116,9 +127,10 @@ On GNOME, enable the Ubuntu AppIndicators extension (package
 `gnome-shell-extension-appindicator`) so the tray icon is visible. The tray menu
 opens **Configure…**, starts/stops toggles, and quits. Closing the settings window
 leaves the tray running; Ctrl+Q closes the configuration window the same way.
-The tray menu’s Quit releases held buttons and stops injection.
+The tray menu’s Quit releases held buttons and restores ordinary clicks while
+retaining the forwarding device.
 `./configure.sh --tray` starts with the window hidden. Starting the configurator
-does not enable input injection until you choose Start.
+does not start the forwarding bridge until you choose Start.
 
 To enable click toggles immediately using your saved settings, use
 `./configure.sh --start`, or `./configure.sh --tray --start` to start in the tray.
@@ -144,8 +156,8 @@ offset), and **Alt+M/O** select diameter/opacity. **Ctrl+Q** closes to the tray.
 The **Click regions** tab previews the touchpad. Set where right click begins as a
 percentage from the left. Enable **Restrict right click to the bottom-right corner**
 and choose where that rectangle begins from the top. Everything outside the blue
-rectangle produces left click. Input Remapper supports half-percent increments;
-its signed axis thresholds cannot express exactly 50%, so the controls skip from
+rectangle produces left click. For compatibility with legacy Input Remapper
+presets, the controls use half-percent increments and skip from
 49.5% to 50.5% (the original default). ABS_X/ABS_Y must increase left-to-right and
 top-to-bottom, as on ordinary clickpads.
 
@@ -165,9 +177,10 @@ choice for this session. **Apply** is greyed out while the form matches those
 values, and becomes available when you edit a control or drag a dot. Edits remain
 in the form when the window is closed; Discard explicitly removes them.
 
-**Apply** saves settings and updates the preset for the selected touchpad. If this
-tray app is running toggles, it stops them, releases any hold, and restarts with the
-new settings. **Start** also applies the form. Run `./setup.sh` first to select a
+**Apply** saves settings and the legacy preset for the selected touchpad. If this
+tray app is running toggles, it releases any hold, restarts the indicator, and
+updates routing on the existing forwarding bridge. **Start** also applies the form.
+Run `./setup.sh` first to select a
 device, especially if detection is ambiguous. Errors appear below the controls;
 manually edited or unrelated presets remain protected from replacement.
 Stop any separately launched `run.sh`/`run-gnome.sh` before starting from the tray.
@@ -177,8 +190,8 @@ Settings live in `~/.config/click-toggle-indicator/settings.json` (or under
 `XDG_CONFIG_HOME`). Both command-line launchers read saved appearance settings;
 `run.sh` arguments override those values for that invocation. `--color` and
 `--offset-y` affect both indicators; put `--right-color`/`--right-offset-y` after
-them to override the right indicator separately. Region settings are
-written to the Input Remapper preset on Apply or `./setup.sh`. Choose **X11 overlay**
+them to override the right indicator separately. The bridge reads region settings
+on each Start; Apply also updates the legacy preset. Choose **X11 overlay**
 or **GNOME Shell extension** for the current tray session; the GNOME backend requires
 the extension below. After updating this checkout, reinstall the extension and log
 out/in once to load its new configuration interface.

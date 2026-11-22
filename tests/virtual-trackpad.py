@@ -1,10 +1,11 @@
 #!/usr/bin/python3
-"""Live GTK -> preset -> real Input Remapper -> uinput -> X11 checks."""
+"""Live GTK -> persistent forwarding bridge -> uinput -> X11 checks."""
 
 import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -22,7 +23,43 @@ from PIL import Image
 from configurator import Configurator
 from settings import DEFAULTS, SETTINGS_PATH, load_settings
 from configure_input_remapper import SELECTION_PATH, preset_path
+from forwarding_bridge import Connection
 from e2e_support import X11
+
+
+class Trackpad:
+    """Kernel fixture supporting both combined and split physical layouts."""
+
+    def __init__(self, capabilities, name, split=False, multitouch=False):
+        self.multitouch = multitouch
+        self.contacts = UInput(
+            {kind: [code for code in codes if not (split and kind == ecodes.EV_KEY and code == ecodes.BTN_LEFT)]
+             for kind, codes in capabilities.items()},
+            name=name, phys=f"cti-test-{os.getpid()}/input0",
+            input_props=[ecodes.INPUT_PROP_POINTER] + ([] if split else [ecodes.INPUT_PROP_BUTTONPAD]))
+        self.switch = UInput({ecodes.EV_KEY: [ecodes.BTN_LEFT], ecodes.EV_REL: [ecodes.REL_X, ecodes.REL_Y]}, name=f"{name} switch",
+                             phys=f"cti-test-{os.getpid()}/input1") if split else self.contacts
+
+    def write(self, kind, code, value):
+        if self.multitouch:
+            if kind == ecodes.EV_ABS and code in (ecodes.ABS_X, ecodes.ABS_Y):
+                self.contacts.write(ecodes.EV_ABS, ecodes.ABS_MT_SLOT, 0)
+                self.contacts.write(ecodes.EV_ABS, ecodes.ABS_MT_POSITION_X if code == ecodes.ABS_X else ecodes.ABS_MT_POSITION_Y, value)
+            elif kind == ecodes.EV_KEY and code == ecodes.BTN_TOUCH:
+                self.contacts.write(ecodes.EV_ABS, ecodes.ABS_MT_SLOT, 0)
+                self.contacts.write(ecodes.EV_ABS, ecodes.ABS_MT_TRACKING_ID, 1 if value else -1)
+        target = self.switch if kind == ecodes.EV_KEY and code == ecodes.BTN_LEFT else self.contacts
+        target.write(kind, code, value)
+
+    def syn(self):
+        self.contacts.syn()
+        if self.switch is not self.contacts:
+            self.switch.syn()
+
+    def close(self):
+        if self.switch is not self.contacts:
+            self.switch.close()
+        self.contacts.close()
 
 
 def pump(duration=0.1):
@@ -46,6 +83,8 @@ def wait(predicate, description, timeout=10):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--split-nodes", action="store_true")
+    parser.add_argument("--multitouch", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     if not os.access("/dev/uinput", os.W_OK):
@@ -77,8 +116,14 @@ def main():
             (ecodes.ABS_PRESSURE, AbsInfo(0, 0, 255, 0, 0, 1)),
         ],
     }
-    device = UInput(capabilities, name=name,
-                    input_props=[ecodes.INPUT_PROP_POINTER, ecodes.INPUT_PROP_BUTTONPAD])
+    if args.multitouch:
+        capabilities[ecodes.EV_ABS].extend([
+            (ecodes.ABS_MT_SLOT, AbsInfo(0, 0, 1, 0, 0, 0)),
+            (ecodes.ABS_MT_TRACKING_ID, AbsInfo(0, 0, 65535, 0, 0, 0)),
+            (ecodes.ABS_MT_POSITION_X, AbsInfo(0, 0, 1000, 0, 0, 10)),
+            (ecodes.ABS_MT_POSITION_Y, AbsInfo(0, 0, 1000, 0, 0, 10)),
+        ])
+    device = Trackpad(capabilities, name, split=args.split_nodes, multitouch=args.multitouch)
     app = None
     fixture = None
     results = []
@@ -109,9 +154,23 @@ def main():
         assert command.returncode == 0
         wait(lambda: not app.busy, "Start worker")
         wait(lambda: app.child is not None and app.child.poll() is None, app.status.get_text())
-        pump(1)
+        def bridge_running():
+            if app.child is None or app.child.poll() is not None:
+                raise AssertionError(f"Launcher exited: {app.status.get_text()}")
+            try:
+                probe = Connection(name)
+                try:
+                    return probe.request("status")["enabled"]
+                finally:
+                    probe.close()
+            except (OSError, RuntimeError):
+                return False
+        wait(bridge_running, "first bridge authorization and Start", timeout=300)
         assert app.child.poll() is None, app.status.get_text()
-        results.append("PASS: configurator --start installed a unique preset and launched real injection")
+        probe = Connection(name)
+        identity = probe.request("status")
+        probe.close()
+        results.append("PASS: configurator --start launched the real persistent forwarding bridge")
         duplicate = subprocess.run([str(PROJECT / "run.sh")], capture_output=True, text=True, timeout=5)
         assert duplicate.returncode != 0 and "already running" in duplicate.stderr, duplicate.stderr
         assert app.child.poll() is None
@@ -192,6 +251,8 @@ def main():
         fixture.present()
         pump(0.5)
         def position_pointer():
+            fixture.present()
+            pump(0.05)
             _success, ox, oy = canvas.get_window().get_origin()
             anchor = (canvas.get_allocated_width() // 2, canvas.get_allocated_height() // 2 + 30)
             scale = Gdk.get_default_root_window().get_scale_factor()
@@ -200,8 +261,19 @@ def main():
             return anchor
         position_pointer()
         devices = subprocess.check_output(["xinput", "list", "--name-only"], text=True).splitlines()
-        forwarded = next((item for item in devices if name in item and "forwarded" in item), None)
-        assert forwarded, "Input Remapper forwarding device did not appear"
+        forwarded = identity["forwarded"]
+        assert forwarded in devices, "Persistent forwarding device did not appear"
+        forwarded_ids = {item: subprocess.check_output(
+            ["xinput", "list", "--id-only", item], text=True).strip() for item in identity["devices"]}
+
+        def assert_retained():
+            probe = Connection(name)
+            try:
+                assert probe.request("status")["pid"] == identity["pid"], "Bridge restarted"
+            finally:
+                probe.close()
+            for item, device_id in forwarded_ids.items():
+                assert subprocess.check_output(["xinput", "list", "--id-only", item], text=True).strip() == device_id, "Forwarded device was replaced"
         subprocess.run(["xinput", "set-prop", forwarded, "libinput Tapping Enabled", "0"], check=True)
 
         def contact(x, y, pressed):
@@ -246,6 +318,8 @@ def main():
                 result = subprocess.run(["xinput", "list-props", forwarded], capture_output=True, text=True)
                 return result.returncode == 0 and "libinput Tapping Enabled" in result.stdout
             wait(forwarded_ready, "new forwarded touchpad after Apply")
+            wait(bridge_running, "updated bridge settings")
+            assert_retained()
             pump(0.3)
             subprocess.run(["xinput", "set-prop", forwarded, "libinput Tapping Enabled", "0"], check=True)
             # Points immediately on both sides of each configured boundary.
@@ -290,19 +364,12 @@ def main():
         app.perform("apply")
         wait(lambda: not app.busy, "Apply translucent appearance")
         wait(forwarded_ready, "forwarded device after appearance Apply")
+        wait(bridge_running, "appearance Start")
+        assert_retained()
         pump(0.3)
         subprocess.run(["xinput", "set-prop", forwarded, "libinput Tapping Enabled", "0"], check=True)
         anchor = position_pointer()
         mechanical(900, 900)
-        if x11.button_down(1):
-            results.append("KNOWN LIMITATION: after injector restart, an unchanged axis position used the fallback left mapping until a fresh ABS event")
-            mechanical(900, 900)
-            wait(lambda: not x11.button_down(1), "release startup fallback hold")
-            device.write(ecodes.EV_ABS, ecodes.ABS_X, 899)
-            device.write(ecodes.EV_ABS, ecodes.ABS_Y, 899)
-            device.syn()
-            pump(0.05)
-            mechanical(900, 900)
         wait(lambda: x11.button_down(3), "translucent right hold")
         pump(0.15)
         shot_window(fixture, args.output / "x11-translucent.png")
@@ -319,8 +386,7 @@ def main():
 
         # Verify libinput sees a touchpad and enable tapping only on this test device.
         devices = subprocess.check_output(["xinput", "list", "--name-only"], text=True).splitlines()
-        forwarded = next((item for item in devices if name in item and "forwarded" in item), None)
-        assert forwarded, "Input Remapper forwarding device did not appear"
+        assert forwarded in devices, "Persistent forwarding device did not appear"
         properties = subprocess.check_output(["xinput", "list-props", forwarded], text=True)
         (args.output / "forwarded-device-properties.txt").write_text(properties)
         assert "libinput Tapping Enabled" in properties, "Virtual device was not recognized as a libinput touchpad"
@@ -355,7 +421,55 @@ def main():
         assert command.returncode == 0
         wait(lambda: not app.busy, "Stop")
         assert app.child is None and not x11.button_down(3)
-        results.append("PASS: configurator --stop released a hold and stopped real injection")
+        assert_retained()
+        results.append("PASS: Stop released a hold and retained the forwarding device")
+        # Native mechanical clicks now reach libinput again, including while
+        # the toggle app has no child. Tapping is disabled to isolate the switch.
+        press_events.clear()
+        position_pointer()
+        mechanical(100, 900)
+        assert ("down", 1.0) in press_events and ("up", 1.0) in press_events, press_events
+        assert not x11.button_down(1) and not x11.button_down(3)
+        results.append("PASS: ordinary mechanical clicks work with toggles disabled")
+
+        def move_contact(reverse=False):
+            before = x11.pointer()[:2]
+            for x in (range(600, 299, -20) if reverse else range(300, 601, 20)):
+                contact(x, 500, True)
+                pump(0.015)
+            after = x11.pointer()[:2]
+            assert before != after, ("Real contact motion was blocked", before, after)
+
+        # Keep a contact down across Stop/Start, verifying immediate real
+        # movement and the same kernel/X11 device rather than just F-key input.
+        for _ in range(3):
+            position_pointer()
+            contact(200, 500, True)
+            pump(0.06)
+            app.perform("start")
+            wait(lambda: not app.busy, "warm Start")
+            wait(bridge_running, "warm bridge enable")
+            move_contact()
+            app.perform("stop")
+            wait(lambda: not app.busy, "warm Stop")
+            move_contact(reverse=True)
+            contact(300, 500, False)
+            assert_retained()
+        results.append("PASS: three warm Start/Stop cycles preserve device identity and motion with a finger down")
+        app.perform("start")
+        wait(lambda: not app.busy, "Start before forced launcher loss")
+        wait(bridge_running, "bridge enabled before launcher loss")
+        mechanical(900, 900)
+        wait(lambda: x11.button_down(3), "right hold before forced launcher loss")
+        os.kill(app.child.pid, signal.SIGKILL)
+        wait(lambda: not x11.button_down(3), "launcher loss releases XTEST hold")
+        wait(lambda: app.child is None, "configurator notices launcher loss")
+        assert_retained()
+        press_events.clear()
+        position_pointer()
+        mechanical(100, 900)
+        assert ("down", 1.0) in press_events and ("up", 1.0) in press_events, press_events
+        results.append("PASS: SIGKILL of the launcher releases its hold and restores native clicks without replacing the device")
         assert load_settings()["right_color"] == values["right_color"]
         results.append("PASS: settings persisted through real restarts")
     finally:
@@ -366,6 +480,16 @@ def main():
                 app.log.seek(0)
                 (args.output / "launcher.log").write_bytes(app.log.read())
             app.stop_child()
+            try:
+                probe = Connection(name)
+                try:
+                    # Wait for the launcher's EOF to return routing to native.
+                    wait(lambda: not probe.request("status")["enabled"], "bridge lease cleanup")
+                    probe.request("shutdown")
+                finally:
+                    probe.close()
+            except (ConnectionRefusedError, FileNotFoundError):
+                pass
             app.quit()
             pump(0.1)
         if fixture is not None:

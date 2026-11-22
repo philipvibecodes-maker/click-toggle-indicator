@@ -5,11 +5,21 @@ contact used by tap-to-click is `BTN_TOUCH` (code 330). XInput sees both only af
 libinput has converted them to logical button behavior, so XInput remapping alone
 cannot reliably distinguish them.
 
-## 1. Input Remapper bridge + X11 grab + XTEST (implemented)
+## 1. Persistent evdev/uinput bridge + X11 grab + XTEST (implemented)
 
-Input Remapper changes ordinary `BTN_LEFT` 272 to the otherwise-unused keyboard key
-F24. A higher-priority combination of right-half `ABS_X` and `BTN_LEFT` emits F19
-for clicks anywhere on the right half of the clickpad.
+A session-user forwarding process retains its evdev grabs and virtual touchpad
+across enable, disable, and settings changes. A privileged startup opens the
+selected Input Remapper device group, creates its uinput devices, then drops to
+the invoking user's UID/GID with supplementary groups cleared. Each switch or
+position event node keeps its own clone, capabilities, properties, and identity;
+the router shares contact coordinates across those nodes.
+
+An authenticated abstract Unix SEQPACKET socket grants one launcher a mode lease.
+Without that lease, original mechanical clicks are forwarded to libinput. While
+enabled, the bridge changes `BTN_LEFT` 272 to F24, or F19 for the configured
+right-side region. It remembers the destination for the whole mechanical press.
+Changing mode releases that destination and consumes the rest of that press;
+unchanged absolute coordinates remain available across settings changes.
 `BTN_TOUCH` 330 is forwarded unchanged. Xorg exposes evdev `KEY_F24` 194 as raw X11
 keycode 202; the daemon grabs that keycode directly, toggles logical button 1 through
 XTEST, and displays an input-transparent cursor indicator. A keyboard
@@ -21,10 +31,24 @@ When either synthetic button is held, the next physical click releases it regard
 of which half emits the trigger. Only a click starting with no held button can begin
 a new hold.
 
-- **Advantages:** correctly separates click from tap, preserves gestures, and relies
-  on Input Remapper for privileged device forwarding and hot-plug behavior.
-- **Costs:** requires Input Remapper and X11.
+- **Advantages:** separates the physical switch from touch contact and keeps
+  pointer forwarding and native libinput settings stable across mode changes.
+- **Costs:** requires X11, initial device authorization, and ownership of the
+  forwarding lifecycle. Input Remapper remains a discovery/legacy dependency.
 - **Fit:** selected implementation.
+
+The launcher waits for X11 to enumerate the clone and for the indicator to signal
+that its key grabs are ready before enabling click translation. Closing the mode
+connection restores native clicks. A lifetime pipe from launcher to indicator
+releases XTEST holds even after launcher SIGKILL; bridge loss also stops the
+indicator. Explicit `forwarding_bridge.py --shutdown` destroys idle devices.
+Unplugging the source or overflowing its evdev queue ends forwarding and releases
+the grabs rather than continuing with incomplete contact state. Start again after
+reconnecting the device; automatic hotplug recovery is not implemented.
+
+The legacy Input Remapper preset and D-Bus helpers remain available for comparison
+and legacy tests; normal Start/Stop no longer calls them. The old startup approach
+recreated the forwarded device on every change, interrupting pointer movement.
 
 ### GNOME Shell display prototype
 
@@ -53,6 +77,8 @@ The frame clock stops when the display is off. The current prototype targets She
 ## 2. Dedicated `libevdev` + `uinput` bridge
 
 Exclusively clone the touchpad into a virtual device, translating only code 272.
+The persistent implementation above adopts this lifecycle using Python evdev,
+while retaining Input Remapper for device discovery and legacy presets.
 
 - **Advantages:** self-contained and exact event handling.
 - **Costs:** requires `/dev/uinput` permission, careful virtual-device recreation, and

@@ -37,6 +37,11 @@ races, axis-event initialization, native libinput taps, or an absent tray host.
 The kernel trackpad test and GNOME test complement each other; the complete
 kernel-trackpad-to-GNOME path has not been exercised in one session.
 
+The persistent-forwarding change described at the end of this document replaces
+Input Remapper injection in the normal launcher and virtual-trackpad suite with
+the new evdev/uinput bridge. The older results above and legacy `make check-e2e`
+still describe the Input Remapper backend.
+
 ## Reproduce
 
 Build first with `make`. Install the normal project dependencies and GTK/tray
@@ -64,6 +69,7 @@ make check
 make check-gui
 make check-e2e
 ./tests/virtual-trackpad.sh artifacts/virtual-trackpad
+./tests/virtual-trackpad.sh artifacts/virtual-trackpad-split --split-nodes --multitouch
 ./tests/gnome-smoke.sh artifacts/gnome
 ```
 
@@ -481,3 +487,70 @@ and palm rejection, perceived cursor/dot lag, fractional scaling, mixed-DPI
 multiple monitors, fullscreen applications, actual session locking/unlocking,
 and GNOME X11 compositor behavior end-to-end with the virtual kernel trackpad.
 Extension disable is a cleanup test, not a claim that a real lock cycle passed.
+
+## Persistent forwarding (2026-11-21)
+
+Normal `run.sh` now leases click translation from `tools/forwarding_bridge.py`.
+The bridge creates a clone for each selected switch/contact event node once,
+drops root privileges, and keeps forwarding while toggles are disabled. Each
+clone retains the original capabilities and properties; relative mouse axes
+from a sibling compatibility node are not merged into the touchpad. Shared
+axis state and per-node switch state route mechanical clicks. First handoff
+waits for lifted contacts and seeds absolute/multitouch-slot state. Subsequent
+Start/Stop/Apply operations keep the same process and virtual device identities.
+
+Final checks passed:
+
+- `make check`: settings and legacy preset tests, nine new routing/lifetime
+  checks, and the Xvfb integration suite. The lifetime test is skipped in the
+  initial unit-only invocation and then runs successfully inside private Xvfb.
+- `make check-gui` and a retained `gtk-smoke.sh` run: GTK lifecycle, rollback,
+  launchers, controls, preview dragging, held-button release, and screenshots.
+- `virtual-trackpad.sh artifacts/persistent-forwarding`: combined kernel
+  trackpad, all 40 routing starts/cancellations and repeated Apply, native taps,
+  disabled native mechanical clicks, and indicator pixel checks.
+- `virtual-trackpad.sh artifacts/persistent-forwarding-final --split-nodes
+  --multitouch`: the same suite with separate mouse-switch/contact nodes and
+  type-B multitouch slots, exercising the final bridge implementation.
+  Disabled native clicks preserve their original SYN_REPORT frame boundaries;
+  mode changes still flush an explicit release when necessary.
+- Both live layouts passed three warm Start/Stop cycles with a contact held
+  down. Real relative pointer movement continued and the bridge PID and XInput
+  IDs remained unchanged. Killing the launcher with SIGKILL released a held
+  synthetic right button and restored ordinary clicks on those same devices.
+- `gnome-smoke.sh`: rendering, real tray host, bridge/extension loss cleanup,
+  and the new readiness/lifetime descriptors through the Python bridge to C.
+
+Early development attempts failed on assumptions about the installed evdev
+API (InputDevice context management and hashability); these were fixed. An
+initial disabled-click assertion targeted a canvas covered by the configurator;
+the test now presents its own canvas before clicking. Authorization timeouts
+and an intermediate mixed-version restart also invalidated runs. Those attempts
+are not counted as PASS results. Final runs used unique test devices/presets and
+temporary settings; cleanup shut down their retained bridges, destroyed their
+devices, released buttons, and restored the pointer. No physical touchpad preset
+or active physical injector was changed by these live tests.
+
+The old unchanged-axis fallback did not recur: the bridge retains absolute
+position through mode changes and seeds it at first grab. The separate known
+short-contact issue **did** reproduce in both layouts: with tapping enabled,
+libinput can synthesize an extra ordinary left tap during a remapped mechanical
+right click. This change does not resolve that input interpretation issue.
+
+Physical firmware, mechanical timing, perceived lag, palm rejection, fractional
+or mixed-monitor scaling, and the complete kernel-trackpad-to-GNOME input path
+remain unverified. Unplug/overflow ends the bridge; automatic reconnection is
+not implemented. Stop toggles and use `tools/forwarding_bridge.py --shutdown`
+to remove retained devices explicitly. Future bridge code updates require an
+idle bridge shutdown before starting the replacement implementation.
+
+Retained evidence (indicator images also visually inspected):
+
+- [Combined live results](testing/persistent-forwarding/results.txt)
+- [Split-node multitouch results](testing/persistent-forwarding/split-results.txt)
+- [Regular checks](testing/persistent-forwarding/check-results.txt)
+- [GTK checks](testing/persistent-forwarding/gui-results.txt)
+- [GNOME checks](testing/persistent-forwarding/gnome-results.txt)
+- [X11 held indicator](testing/persistent-forwarding/x11-right-held.png)
+  and [translucent indicator](testing/persistent-forwarding/x11-translucent.png)
+- [GNOME held indicator](testing/persistent-forwarding/gnome-right-held.png)

@@ -12,6 +12,7 @@ click-toggle-indicator: src/click-toggle-indicator.c
 
 check: click-toggle-indicator
 	/usr/bin/python3 -m unittest discover -s tests -p 'test_settings.py' -v
+	/usr/bin/python3 -m unittest discover -s tests -p 'test_forwarding_bridge.py' -v
 	./tests/integration-xvfb.sh
 
 check-gui: click-toggle-indicator

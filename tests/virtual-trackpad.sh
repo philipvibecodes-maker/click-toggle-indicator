@@ -14,4 +14,4 @@ PY
 PYTHONPATH="$test_dir${PYTHONPATH:+:$PYTHONPATH}" \
 XDG_CONFIG_HOME="$test_dir/config" \
     /usr/bin/python3 "$project_dir/tests/virtual-trackpad.py" \
-    "${1:-$project_dir/artifacts/virtual-trackpad}"
+    "${1:-$project_dir/artifacts/virtual-trackpad}" "${@:2}"

@@ -419,7 +419,8 @@ class Configurator(Gtk.Application):
                     os.killpg(self.child.pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
-            # run.sh waits for the daemon to release buttons and stops injection.
+            # The launcher releases buttons and returns the retained forwarding
+            # bridge to native clicks. It does not recreate the touchpad.
             self.child.wait()
             self.child = None
 
@@ -520,7 +521,7 @@ class Configurator(Gtk.Application):
                 self.status.set_text(f"Toggles stopped (exit {code}).\n{detail}")
                 self.present_window()
             elif self.status.get_text() == "Starting toggles…":
-                self.status.set_text("Running. Apply restarts toggles with these settings.")
+                self.status.set_text("Running. Apply updates toggles; trackpad forwarding stays active.")
         return GLib.SOURCE_CONTINUE
 
     def quit_safely(self):

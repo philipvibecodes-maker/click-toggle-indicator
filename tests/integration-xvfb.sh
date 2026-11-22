@@ -238,3 +238,6 @@ wait "$daemon_pid"
 daemon_pid=
 assert_buttons_up "lost state reader stranded a synthetic button"
 echo "PASS: losing the display bridge releases the synthetic button"
+
+DISPLAY=$test_display CTI_TEST_PRIVATE_DISPLAY=1 /usr/bin/python3 -m unittest \
+    discover -s tests -p 'test_forwarding_bridge.py' -v

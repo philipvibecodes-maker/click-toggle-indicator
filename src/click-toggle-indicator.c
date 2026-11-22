@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static volatile sig_atomic_t running = 1;
 static int x_error_code = 0;
@@ -385,7 +386,32 @@ invalid_value:
     const long switch_grace_ns = 50000000L;
     const struct timespec frame_delay = {.tv_sec = 0, .tv_nsec = 16000000L};
 
+    /* The launcher enables physical-click routing only after our grabs exist.
+       A lifetime pipe also releases held buttons if that launcher is killed. */
+    int lifetime_fd = -1;
+    const char *lifetime_text = getenv("CLICK_TOGGLE_LIFETIME_FD");
+    if (lifetime_text != NULL && !parse_int(lifetime_text, 0, 1048575, &lifetime_fd)) {
+        fprintf(stderr, "Invalid launcher lifetime descriptor.\n");
+        running = 0;
+    }
+    const char *ready_text = getenv("CLICK_TOGGLE_READY_FD");
+    if (ready_text != NULL) {
+        int ready_fd;
+        if (!parse_int(ready_text, 0, 1048575, &ready_fd)) {
+            running = 0;
+        } else {
+            signal(SIGPIPE, SIG_IGN);
+            if (write(ready_fd, "1", 1) != 1) running = 0;
+            close(ready_fd);
+        }
+    }
+
     while (running) {
+        if (lifetime_fd >= 0) {
+            struct pollfd lifetime_pipe = {.fd = lifetime_fd, .events = 0};
+            if (poll(&lifetime_pipe, 1, 0) > 0 &&
+                (lifetime_pipe.revents & (POLLERR | POLLHUP | POLLNVAL))) break;
+        }
         if (state_stdout) {
             struct pollfd state_pipe = {.fd = fileno(stdout), .events = 0};
             if (poll(&state_pipe, 1, 0) > 0 && (state_pipe.revents & (POLLERR | POLLHUP))) {

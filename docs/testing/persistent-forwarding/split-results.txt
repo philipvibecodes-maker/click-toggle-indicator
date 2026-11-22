@@ -1,0 +1,21 @@
+PASS: configurator --start launched the real persistent forwarding bridge
+PASS: duplicate launcher refused before changing the running injector
+PASS: real virtual-trackpad toggle hold drags the preview dot and a second mechanical click ends the drag
+PASS: real routing boundary=25%, corner=False, top=85% (5 points + cancellation)
+PASS: real routing boundary=75%, corner=False, top=85% (5 points + cancellation)
+PASS: real routing boundary=25%, corner=True, top=25% (5 points + cancellation)
+PASS: real routing boundary=25%, corner=True, top=75% (5 points + cancellation)
+PASS: real routing boundary=75%, corner=True, top=25% (5 points + cancellation)
+PASS: real routing boundary=75%, corner=True, top=75% (5 points + cancellation)
+PASS: real routing boundary=49.5%, corner=True, top=50.5% (5 points + cancellation)
+PASS: real routing boundary=50.5%, corner=False, top=85% (5 points + cancellation)
+PASS: left screenshot pixel confirms independent color, offsets, diameter, and disappearance
+PASS: right screenshot pixel confirms independent color, offsets, diameter, and disappearance
+PASS: X11 live Apply resized the dot to 36 px and rendered 50% opacity
+PASS: real libinput tap generated ordinary button-down/up without latching
+KNOWN LIMITATION: a short mechanical right click also emits an ordinary native left tap when tapping is enabled
+PASS: Stop released a hold and retained the forwarding device
+PASS: ordinary mechanical clicks work with toggles disabled
+PASS: three warm Start/Stop cycles preserve device identity and motion with a finger down
+PASS: SIGKILL of the launcher releases its hold and restores native clicks without replacing the device
+PASS: settings persisted through real restarts

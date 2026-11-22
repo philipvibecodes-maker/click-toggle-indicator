@@ -44,11 +44,15 @@ def main():
         Gio.DBusCallFlags.NO_AUTO_START, 500, None,
     )
     daemon = Path(__file__).resolve().parents[1] / "click-toggle-indicator"
+    inherited_fds = tuple(int(os.environ[key]) for key in
+                          ("CLICK_TOGGLE_READY_FD", "CLICK_TOGGLE_LIFETIME_FD") if key in os.environ)
     child = subprocess.Popen([
         str(daemon), "--toggle-keycode", "202", "--hold-button", "1",
         "--right-toggle-keycode", "197", "--right-hold-button", "3",
         "--state-stdout",
-    ], stdout=subprocess.PIPE)
+    ], stdout=subprocess.PIPE, pass_fds=inherited_fds)
+    for fd in inherited_fds:
+        os.close(fd)
     state = 0
     pending = b""
     last_update = time.monotonic()

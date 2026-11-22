@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import select
 import subprocess
 import sys
 import time
@@ -194,6 +195,34 @@ def main():
             results.append("PASS: D-Bus appearance validation rejects invalid values")
             # Verify the Python bridge loads the saved settings and drives Shell.
             with (args.output / "bridge.log").open("w") as bridge_log:
+                ready_read, ready_write = os.pipe()
+                lifetime_read, lifetime_write = os.pipe()
+                try:
+                    bridge = subprocess.Popen(
+                        ["/usr/bin/python3", str(PROJECT / "tools/gnome_indicator_bridge.py")],
+                        stdout=bridge_log, stderr=bridge_log,
+                        env={**os.environ, "CLICK_TOGGLE_READY_FD": str(ready_write),
+                             "CLICK_TOGGLE_LIFETIME_FD": str(lifetime_read)},
+                        pass_fds=(ready_write, lifetime_read))
+                    os.close(ready_write)
+                    ready_write = None
+                    os.close(lifetime_read)
+                    lifetime_read = None
+                    assert select.select([ready_read], [], [], 5)[0], "GNOME daemon readiness timed out"
+                    assert os.read(ready_read, 1) == b"1"
+                    subprocess.run(["xdotool", "key", "197"], check=True)
+                    wait(lambda: x11.button_down(3), "hold with launcher lifetime pipe")
+                    os.close(lifetime_write)
+                    lifetime_write = None
+                    wait(lambda: bridge.poll() is not None, "bridge exits after launcher pipe loss")
+                    assert bridge.returncode == 0 and not x11.button_down(3)
+                    wait(lambda: evaluate(f"{EXTENSION}._state") == 0, "Shell cleared after launcher loss")
+                    results.append("PASS: GNOME propagates daemon readiness and launcher loss releases the hold")
+                    bridge = None
+                finally:
+                    for fd in (ready_read, ready_write, lifetime_read, lifetime_write):
+                        if fd is not None:
+                            os.close(fd)
                 bridge = subprocess.Popen(["/usr/bin/python3", str(PROJECT / "tools/gnome_indicator_bridge.py")],
                                           stdout=bridge_log, stderr=bridge_log)
                 pump(0.4)
