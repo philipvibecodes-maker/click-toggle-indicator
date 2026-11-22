@@ -55,11 +55,30 @@ the same visibility as its daemon. It saves the selection and installs a narrowl
 scoped preset in your user configuration. It refuses to overwrite a different preset
 with the same name unless passed `--force`.
 
-Setup also installs a **Click Toggle Settings** application launcher in
-`${XDG_DATA_HOME:-~/.local/share}/applications`. Search for that name or
-**touchpad** in your application menu to open the configurator (the optional
-GTK/tray dependencies below are required). The launcher points to this checkout;
-rerun `./setup.sh` if you move it. Run setup as your ordinary desktop user.
+Setup also installs three application launchers in
+`${XDG_DATA_HOME:-~/.local/share}/applications`:
+
+- **Trackpad Toggle Settings** opens the configurator; search for **trackpad settings**.
+- **Enable Click-to-Hold** enables click toggles without opening the window;
+  search for **enable trackpad toggle**.
+- **Disable Click-to-Hold** stops toggles controlled by the configurator and
+  releases any held buttons; search for **disable trackpad toggle**.
+
+Selecting a search result runs its command; typing the search terms alone does
+not change anything. These require the optional GTK/tray dependencies below.
+The launchers point to this checkout; rerun `./setup.sh` if you move it. Run
+setup as your ordinary desktop user. To refresh just these launchers without
+changing the Input Remapper preset, run `python3 tools/install_desktop_entries.py`.
+
+The launchers have distinct touchpad icons: blue sliders for settings, a green
+play badge for Enable, and a red stop badge for Disable. Settings has
+**trackpad** and **toggle** in its name; the commands keep those terms as
+keywords so generic searches favor settings while explicit enable/disable
+queries still find the commands. GNOME controls the final order; desktop files
+have no fixed search-priority setting. Setup installs the SVG icons in
+`${XDG_DATA_HOME:-~/.local/share}/icons/hicolor/scalable/apps`.
+Each launcher references its installed SVG by absolute path so an existing
+icon-theme cache cannot hide a newly installed icon.
 
 If more than one matching device exists, use one of the exact root-visible keys shown
 by setup (normally also shown in the Input Remapper GUI):
@@ -106,7 +125,21 @@ To enable click toggles immediately using your saved settings, use
 If the configurator is already open, `--start` enables its toggles without
 creating another instance; toggles that are already running are left running.
 You can also append `--start` to the desktop launcher's `Exec=` line.
+Use `./configure.sh --tray --stop` to stop toggles through an existing
+configurator. Enable/disable requests received during an operation are queued;
+the latest request takes effect when that operation finishes. These commands
+control the configurator's child; a separately started `./run.sh` is still
+stopped with Ctrl-C in its terminal.
 Startup errors appear in the settings window, including when using `--tray`.
+
+Hold **Alt** to reveal the configuration window's mnemonic letters. Use
+**Alt+C/I** for Click regions/Indicators, **Alt+B** for the backend, **Alt+A**
+to Apply, **Alt+D** to Discard edits, **Alt+U** to Reset defaults, **Alt+S** to
+Start, and **Alt+P** to Stop. On Click regions, **Alt+L/N/T** select the left
+boundary, toggle the corner restriction, and select its top boundary. On
+Indicators, **Alt+L/R** select the left/right color controls, **Alt+H/V** select
+the left horizontal/vertical offsets (Tab reaches the corresponding right
+offset), and **Alt+M/O** select diameter/opacity. **Ctrl+Q** closes to the tray.
 
 The **Click regions** tab previews the touchpad. Set where right click begins as a
 percentage from the left. Enable **Restrict right click to the bottom-right corner**

@@ -21,6 +21,7 @@ from PIL import Image
 from configurator import Configurator
 from settings import DEFAULTS, save_settings
 from e2e_support import X11, stop_process
+from install_desktop_entries import install as install_desktop_entries
 
 UUID = "click-toggle-indicator@personal-utilities"
 TRAY_UUID = "ubuntu-appindicators@ubuntu.com"
@@ -75,6 +76,17 @@ def main():
         wait(lambda: evaluate("global._ctiShotDone"), "Shell screenshot")
         return Image.open(path).convert("RGB")
     base = Path(os.environ["XDG_DATA_HOME"]) / "gnome-shell/extensions"
+    # Real sessions can already have an icon cache that predates our files.
+    # Keep that cache stale to exercise absolute file icons, not a fresh theme.
+    cache_tool = shutil.which("gtk-update-icon-cache")
+    if cache_tool:
+        icon_theme = Path(os.environ["XDG_DATA_HOME"]) / "icons/hicolor"
+        old_icons = icon_theme / "scalable/apps"
+        old_icons.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(PROJECT / "assets/icons/click-toggle-settings.svg", old_icons / "existing-test-icon.svg")
+        subprocess.run([cache_tool, "--force", "--ignore-theme-index", str(icon_theme)], check=True)
+        assert (icon_theme / "icon-theme.cache").exists()
+    install_desktop_entries()
     base.mkdir(parents=True, exist_ok=True)
     shutil.copytree(PROJECT / "gnome-extension", base / UUID)
     tray_source = Path("/usr/share/gnome-shell/extensions") / TRAY_UUID
@@ -107,6 +119,29 @@ def main():
             wait(ready, "GNOME extension export")
             wait(lambda: call("/org/gnome/Shell", "org.gnome.Shell", "Eval",
                               GLib.Variant("(s)", ("true",)))[0], "private test driver enables Eval")
+            for query, suffix in (("enable trackpad toggle", "enable"), ("disable trackpad toggle", "disable"),
+                                  ("trackpad settings", "settings")):
+                matches = evaluate(f"imports.gi.Gio.DesktopAppInfo.search({json.dumps(query)}).flat()")
+                assert f"click-toggle-{suffix}.desktop" in matches, (query, matches)
+            for query in ("trackpad", "trackpad toggle", "toggle"):
+                groups = evaluate(f"imports.gi.Gio.DesktopAppInfo.search({json.dumps(query)})")
+                ranks = {desktop_id: rank for rank, group in enumerate(groups) for desktop_id in group}
+                for suffix in ("enable", "disable"):
+                    assert ranks["click-toggle-settings.desktop"] < ranks[f"click-toggle-{suffix}.desktop"], (query, groups)
+            evaluate("Main.overview.show(); Main.overview.searchEntry.set_text('trackpad'); true")
+            pump(1)
+            search_image = screenshot("gnome-trackpad-search")
+            # Distinct badges must render through Shell even with a pre-existing
+            # icon cache, rather than falling back to generic icons.
+            colors = search_image.getcolors(search_image.width * search_image.height)
+            for expected in ((37, 99, 235), (21, 128, 61), (185, 28, 28)):
+                assert any(count >= 20 and color[:3] == expected for count, color in colors), expected
+            results.append("PASS: settings ranks above commands for generic trackpad/toggle searches; all three file icons render with a pre-existing theme cache")
+            evaluate("Main.overview.searchEntry.set_text('enable trackpad toggle'); true")
+            pump(1)
+            screenshot("gnome-enable-search")
+            evaluate("Main.overview.searchEntry.set_text(''); true")
+            results.append("PASS: GNOME search finds enable/disable trackpad toggle commands and settings")
             evaluate("Main.overview.hide(); true")
             pump(1)
             evaluate("global._ctiPointer=imports.gi.Clutter.get_default_backend().get_default_seat().create_virtual_device(imports.gi.Clutter.InputDeviceType.POINTER_DEVICE); true")

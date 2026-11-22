@@ -27,7 +27,7 @@ cat >"$test_dir/bus.conf" <<'XML'
 XML
 mkdir -p "$test_dir/runtime"
 env -u SNAP -u SNAP_NAME -u GTK_MODULES \
-    XDG_RUNTIME_DIR="$test_dir/runtime" XDG_CONFIG_HOME="$test_dir/config" \
+    XDG_RUNTIME_DIR="$test_dir/runtime" XDG_CONFIG_HOME="$test_dir/config" XDG_DATA_HOME="$test_dir/data" \
     XDG_SESSION_TYPE=x11 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory \
     XCURSOR_THEME=Adwaita XCURSOR_SIZE=${CTI_TEST_CURSOR_SIZE:-24} \
     xvfb-run -a -s '-screen 0 1920x1800x24' dbus-run-session --config-file "$test_dir/bus.conf" -- \

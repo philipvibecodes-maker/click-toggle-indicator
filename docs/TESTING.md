@@ -341,6 +341,102 @@ The preview-drag and translucent-indicator screenshots were visually inspected
 as well as checked by the test's assertions. Physical clickpad behavior remains
 outside the virtual-device test's coverage.
 
+## Configuration window mnemonics
+
+The configurator uses GTK Alt mnemonics for tabs, field labels, color controls,
+the backend selector, and action buttons. Shared horizontal/vertical offset
+labels focus the left field; Tab reaches the corresponding right field.
+Mnemonic letters are unique among the visible page and window controls.
+
+The GTK smoke test sends real Alt/key events to switch tabs, focus every labelled
+field, toggle the corner restriction, open/cancel both color pickers, and invoke
+Reset, Discard, Apply, Start, and Stop. Stop is tested while a synthetic right
+button is held and must release it. Captures wait for GTK's delayed mnemonic
+underlines to appear. Color-picker focus waits until the dialog is mapped and
+viewable on Xvfb.
+
+The 1× and 2× GTK suites, `make check`, private GNOME suite, and live virtual-trackpad
+suite passed on 2026-11-21. The live run exercised all 40 region cases,
+toggle-hold preview dragging, appearance/release, ordinary tapping, and real
+Apply/Stop cleanup. The unchanged-axis fallback limitation reproduced; an extra
+short-click native tap did not. Results and additional screenshots are under
+`artifacts/configurator-mnemonics/`. The mnemonic screenshots were visually
+inspected and retained here:
+
+- [Click-region mnemonics](testing/mnemonics/regions.png)
+- [Indicator mnemonics](testing/mnemonics/indicators.png)
+
+## Searchable enable and disable commands
+
+Setup now calls `tools/install_desktop_entries.py` to install settings, enable,
+and disable application entries. On 2026-11-21, desktop-file validation and
+actual launcher execution with a temporary target passed for all three entries,
+including repeated setup, custom/default XDG data directories, and checkout
+paths containing spaces, quotes, percent signs, dollar signs, backticks, and
+backslashes. The real user's entries were refreshed without changing the preset
+or running injection.
+
+`make check` and the private GNOME suite passed. GNOME's application search
+matched `enable trackpad toggle`, `disable trackpad toggle`, and `trackpad
+settings`. The overview screenshot was visually inspected:
+
+- [Enable command in GNOME search](testing/search-commands/enable-search.png)
+- [GNOME results](testing/search-commands/gnome-results.txt)
+
+The GTK suite tests the installed desktop entries against its private application
+bus and mocked injection: Enable starts the daemon; Disable releases a held
+right button without opening the window. A Disable issued during a deliberately
+delayed Start must be queued and applied after Start completes. Conflicting
+`--start --stop` options are rejected before changing the running state.
+
+The live virtual-trackpad runner now uses `--stop` for its final held-button
+release, but this attempt was blocked before device creation by an existing
+configurator on the live bus. That session was left untouched. Real injection
+through the new stop command is not yet verified; the earlier live Start and
+window Stop checks remain documented above. An already-running configurator
+must be quit/reopened once to load the new command handler.
+
+## Launcher icons and search relevance
+
+The launchers now install SVG touchpad icons into the user hicolor theme, with
+blue sliders for settings, a green play badge for Enable, and a red stop badge
+for Disable. The settings launcher is named **Trackpad Toggle Settings** (with
+**Click Toggle Settings** retained as its generic name); commands are named
+**Enable Click-to-Hold** and **Disable Click-to-Hold** and keep trackpad/toggle
+search keywords. This gives settings a stronger name match for generic queries.
+A GenericName-only trackpad alias was tested first and did not improve its
+match tier on this GLib version, so the actual launcher name includes trackpad.
+Desktop entries have no fixed search-priority field; GNOME controls ranking.
+
+On 2026-11-21, desktop-file/SVG validation, the GTK suite, and the private GNOME
+suite passed. The GNOME test asserts settings is in a stronger match tier than
+both commands for `trackpad`, `trackpad toggle`, and `toggle`. Explicit enable
+and disable queries still match their commands. Screenshot pixel checks confirm
+all three colored icon badges render through the real Shell icon lookup.
+Screenshots were also visually inspected; the generic query shows settings
+first. Existing user launchers/icons were refreshed without restarting the
+configurator or changing injection.
+
+- [Settings first with all three icons](testing/search-icons/trackpad-search.png)
+- [Explicit Enable result](testing/search-icons/enable-search.png)
+- [GNOME results](testing/search-icons/gnome-results.txt)
+
+The user's existing desktop subsequently showed generic icons despite the SVGs
+being present. GTK's live icon-name lookup returned NOT FOUND for all three;
+the user hicolor directory had a cache predating their installation. The earlier
+private test only exercised a fresh theme. Launchers now reference installed
+SVGs by absolute, desktop-string-escaped path, bypassing theme-name lookup.
+All three installed file icons resolved and rendered at 96×96 on the live
+display without restarting the session. Repeated installation, desktop-file
+validation, path decoding, and SVG rendering also passed with spaces,
+backslashes, percent signs, quotes, and newlines in the XDG data path.
+
+The GNOME test now creates a pre-existing theme cache before installing the
+launchers. The full suite passed with all three colored badges present in the
+search screenshot, and settings still ranked first. That screenshot was visually
+inspected and the retained images/results above were refreshed. This check did
+not start injection on the user's desktop.
+
 ## Findings and remaining checks
 
 The live tests exposed a launcher race that mock tests could not: Input Remapper

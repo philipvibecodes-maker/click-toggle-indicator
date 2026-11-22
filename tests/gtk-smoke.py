@@ -2,10 +2,12 @@
 """Exercise real GTK and X11 lifecycles; fake only physical-device injection."""
 
 import ctypes
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import traceback
@@ -18,6 +20,7 @@ import configurator
 import configure_input_remapper as remapper
 from settings import appearance_args, load_settings
 from e2e_support import X11
+from install_desktop_entries import install as install_desktop_entries
 
 GLib, Gdk = configurator.GLib, configurator.Gdk
 app = configurator.Configurator()
@@ -243,6 +246,82 @@ def close_with_ctrl_q():
     subprocess.run(["xdotool", "key", "ctrl+q"], check=True)
 
 
+def mnemonic_checks():
+    saved = app.read_controls()
+
+    def press(keys):
+        subprocess.run(["xdotool", "windowfocus", "--sync", str(app.window.get_window().get_xid())], check=True)
+        subprocess.run(["xdotool", "key", keys], check=True)
+
+    def focused(widget):
+        focus = app.window.get_focus()
+        return focus == widget or (focus is not None and focus.is_ancestor(widget))
+
+    press("alt+l")
+    yield lambda: focused(app.controls["boundary"])
+    press("alt+n")
+    yield lambda: app.controls["bottom_right_only"].get_active()
+    press("alt+t")
+    yield lambda: focused(app.controls["corner_top"])
+    subprocess.run(["xdotool", "keydown", "Alt_L"], check=True)
+    shown_at = time.monotonic() + 0.6
+    yield lambda: time.monotonic() >= shown_at
+    capture("mnemonics-regions")
+    subprocess.run(["xdotool", "keyup", "Alt_L"], check=True)
+    press("alt+i")
+    yield lambda: app.notebook.get_current_page() == 1
+    def color_dialog():
+        return next((window for window in configurator.Gtk.Window.list_toplevels()
+                     if isinstance(window, configurator.Gtk.ColorChooserDialog) and window.get_mapped()), None)
+
+    for mnemonic, side in (("l", "left"), ("r", "right")):
+        press(f"alt+{mnemonic}")
+        yield lambda side=side: focused(app.controls[f"{side}_color"]) or color_dialog() is not None
+        if color_dialog() is None:
+            press("space")
+            yield lambda: color_dialog() is not None
+        yield lambda: color_dialog() is not None and color_dialog().get_window().is_viewable()
+        subprocess.run(["xdotool", "windowfocus", "--sync", str(color_dialog().get_window().get_xid())], check=True)
+        subprocess.run(["xdotool", "key", "Escape"], check=True)
+        yield lambda: color_dialog() is None
+    for mnemonic, key, next_key in (("h", "left_x", "right_x"), ("v", "left_y", "right_y"),
+                                    ("m", "size", None), ("o", "opacity", None)):
+        press(f"alt+{mnemonic}")
+        yield lambda key=key: focused(app.controls[key])
+        if next_key is not None:
+            press("Tab")
+            yield lambda key=next_key: focused(app.controls[key])
+    subprocess.run(["xdotool", "keydown", "Alt_L"], check=True)
+    shown_at = time.monotonic() + 0.6
+    yield lambda: time.monotonic() >= shown_at
+    capture("mnemonics-indicators")
+    subprocess.run(["xdotool", "keyup", "Alt_L"], check=True)
+    press("alt+b")
+    yield lambda: focused(app.backend_control)
+    press("Escape")
+    press("alt+c")
+    yield lambda: app.notebook.get_current_page() == 0
+    press("alt+u")
+    yield lambda: app.read_controls() == configurator.DEFAULTS
+    app.controls["boundary"].set_value(65)
+    press("alt+d")
+    yield lambda: app.read_controls() == saved
+    app.controls["boundary"].set_value(65)
+    press("alt+a")
+    yield lambda: not app.busy and load_settings()["boundary"] == 65
+    press("alt+s")
+    yield lambda: not app.busy and app.child is not None
+    subprocess.run(["xdotool", "key", "197"], check=True)
+    yield lambda: x11.button_down(3)
+    press("alt+p")
+    yield lambda: not app.busy and app.child is None
+    assert not x11.button_down(3), "Alt+P did not release the held button"
+    app.populate(saved)
+    press("alt+a")
+    yield lambda: not app.busy and load_settings() == saved
+    print("PASS: Alt mnemonics switch tabs, focus fields, toggle the corner, reset/discard/apply, and start/stop with release")
+
+
 def edit_checks():
     saved = app.read_controls()
     def assert_dirty(expected):
@@ -297,6 +376,14 @@ def edit_checks():
 
 
 def steps():
+    applications_dir = Path(os.environ["XDG_DATA_HOME"]) / "applications"
+    def launch(suffix):
+        entry = configurator.Gio.DesktopAppInfo.new_from_filename(str(applications_dir / f"click-toggle-{suffix}.desktop"))
+        assert entry is not None and entry.launch([], None)
+    yield lambda: not app.busy
+    assert app.child is None and not processes, "Cold --stop started injection"
+    assert not app.window.get_visible()
+    launch("enable")
     yield lambda: not app.busy and app.child is not None
     assert not app.window.get_visible(), "--tray --start opened the window"
     subprocess.run(["xdotool", "key", "197"], check=True)
@@ -307,14 +394,34 @@ def steps():
     assert remote.returncode == 0
     assert app.child.pid == startup_pid and x11.button_down(3), "Repeated --start restarted toggles"
     assert not app.window.get_visible()
-    app.perform("stop")
-    yield lambda: not app.busy
+    remote = original_popen([str(configurator.PROJECT / "configure.sh"), "--start", "--stop"])
+    yield lambda: remote.poll() is not None
+    assert remote.returncode == 2 and app.child.pid == startup_pid and x11.button_down(3)
+    launch("disable")
+    yield lambda: not app.busy and app.child is None
     assert app.child is None and not x11.button_down(3)
+    assert not app.window.get_visible(), "Disable search command opened the window"
+    # A quick disable during startup must be queued rather than ignored.
+    entered, release = threading.Event(), threading.Event()
+    original_install = remapper.install
+    def delayed_install(*args, **kwargs):
+        entered.set()
+        assert release.wait(5), "Test did not release the startup worker"
+        return original_install(*args, **kwargs)
+    with patch.object(remapper, "install", side_effect=delayed_install):
+        launch("enable")
+        yield lambda: entered.is_set()
+        launch("disable")
+        yield lambda: app.pending_command == "stop"
+        release.set()
+        yield lambda: not app.busy and app.child is None and app.pending_command is None
+    assert not app.window.get_visible()
     remote = original_popen([str(configurator.PROJECT / "configure.sh")])
     yield lambda: remote.poll() is not None
     assert remote.returncode == 0 and app.child is None, "Default launch enabled toggles"
     assert app.window.get_visible()
-    print("PASS: --tray --start, remote --start without restart, Stop release, and default launch without injection")
+    print("PASS: search launchers enable/disable, queued disable during startup, conflicting flags rejected, Stop release, and default launch without injection")
+    yield from mnemonic_checks()
     yield from edit_checks()
     app.controls["boundary"].set_value(50)
     assert app.controls["boundary"].get_value() == 49.5
@@ -403,7 +510,7 @@ condition = lambda: True
 def tick():
     global condition, failed
     try:
-        if time.monotonic() - started > 40:
+        if time.monotonic() - started > 60:
             raise TimeoutError(f"GTK smoke timed out: {app.status.get_text()}")
         if condition():
             condition = next(iterator)
@@ -411,6 +518,7 @@ def tick():
         return False
     except Exception:
         failed = True
+        subprocess.run(["xdotool", "keyup", "Alt_L"], check=False)
         subprocess.run(["xdotool", "mouseup", "1"], check=False)
         traceback.print_exc()
         app.quit_safely()
@@ -421,8 +529,9 @@ def tick():
 with tempfile.TemporaryDirectory() as directory, patch.object(remapper, "CONFIG_PATH", directory), patch.object(
         remapper, "find_group", return_value=SimpleNamespace(key="test", name="Test Touchpad")), patch.object(
         configurator, "subprocess", SimpleNamespace(Popen=spawn_daemon)):
+    install_desktop_entries()
     app.register(None)
     GLib.timeout_add(150, tick)
-    app.run([sys.argv[0], "--tray", "--start"])
+    app.run([sys.argv[0], "--tray", "--stop"])
 x11.close()
 sys.exit(1 if failed else 0)

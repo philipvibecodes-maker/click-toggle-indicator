@@ -350,10 +350,12 @@ def main():
         subprocess.run(["xinput", "set-prop", forwarded, "libinput Tapping Enabled", "0"], check=True)
         mechanical(900, 900)
         wait(lambda: x11.button_down(3), "hold before Stop")
-        app.perform("stop")
+        command = subprocess.Popen([str(PROJECT / "configure.sh"), "--tray", "--stop"])
+        wait(lambda: command.poll() is not None, "--stop command forwarding")
+        assert command.returncode == 0
         wait(lambda: not app.busy, "Stop")
         assert app.child is None and not x11.button_down(3)
-        results.append("PASS: configurator Stop released a hold and stopped real injection")
+        results.append("PASS: configurator --stop released a hold and stopped real injection")
         assert load_settings()["right_color"] == values["right_color"]
         results.append("PASS: settings persisted through real restarts")
     finally:

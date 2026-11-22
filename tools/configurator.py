@@ -37,6 +37,8 @@ class Configurator(Gtk.Application):
                              "Start with the settings window hidden", None)
         self.add_main_option("start", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
                              "Enable click toggles on launch", None)
+        self.add_main_option("stop", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
+                             "Stop toggles controlled by the configurator", None)
         self.tray_only = tray_only
         self.child = None
         self.busy = False
@@ -49,6 +51,7 @@ class Configurator(Gtk.Application):
         self.dragged_dot = None
         self.axis_values = {key: DEFAULTS[key] for key in ("boundary", "corner_top")}
         self.pending_quit = False
+        self.pending_command = None
         self.backend = "gnome" if os.environ.get("CLICK_TOGGLE_GNOME") == "1" else "x11"
         self.saved_backend = self.backend
 
@@ -84,6 +87,9 @@ class Configurator(Gtk.Application):
 
     def do_command_line(self, command_line):
         options = command_line.get_options_dict().end().unpack()
+        if options.get("start", False) and options.get("stop", False):
+            command_line.printerr_literal("Choose either --start or --stop, not both.\n")
+            return 2
         self.tray_only = options.get("tray", False)
         self.activate()
         if options.get("start", False):
@@ -91,9 +97,18 @@ class Configurator(Gtk.Application):
                 # Do not overwrite an invalid settings file with fallback defaults.
                 self.present_window()
                 return 1
-            if not self.busy and (self.child is None or self.child.poll() is not None):
-                self.perform("start")
+            self.request_toggle("start")
+        elif options.get("stop", False):
+            self.request_toggle("stop")
         return 0
+
+    def request_toggle(self, action):
+        if self.busy:
+            # Search commands can arrive while injection is starting/stopping.
+            # Honor the latest request once the current operation completes.
+            self.pending_command = action
+        elif action != "start" or self.child is None or self.child.poll() is not None:
+            self.perform(action)
 
     def quit_signal(self):
         self.quit_safely()
@@ -124,19 +139,19 @@ class Configurator(Gtk.Application):
         outer.pack_start(notebook, True, True, 0)
 
         regions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=12)
-        notebook.append_page(regions, Gtk.Label(label="Click regions"))
+        notebook.append_page(regions, Gtk.Label(label="_Click regions", use_underline=True))
         self.pad = Gtk.DrawingArea()
         self.pad.set_size_request(360, 140)
         self.pad.connect("draw", self.draw_pad)
         regions.pack_start(self.pad, True, True, 0)
         grid = Gtk.Grid(column_spacing=16, row_spacing=12)
         regions.pack_start(grid, False, False, 0)
-        self.add_spin(grid, 0, "Right-click starts at (% from left)", "boundary", 0.5, 99.5, 0.5)
-        corner = Gtk.CheckButton(label="Restrict right click to the bottom-right corner")
+        self.add_spin(grid, 0, "Right-click starts at (% from _left)", "boundary", 0.5, 99.5, 0.5)
+        corner = Gtk.CheckButton.new_with_mnemonic("Restrict right click to the bottom-right cor_ner")
         self.controls["bottom_right_only"] = corner
         corner.connect("toggled", self.update_preview)
         grid.attach(corner, 0, 1, 2, 1)
-        self.add_spin(grid, 2, "Corner starts at (% from top)", "corner_top", 0.5, 99.5, 0.5)
+        self.add_spin(grid, 2, "Corner starts at (% from _top)", "corner_top", 0.5, 99.5, 0.5)
         note = Gtk.Label(label="Blue area: right click. Everywhere else: left click.\n"
                          "The midpoint uses 50.5% to match Input Remapper’s axis threshold.\n"
                          "While holding either button, a click anywhere releases it.", xalign=0)
@@ -144,7 +159,7 @@ class Configurator(Gtk.Application):
         regions.pack_start(note, False, False, 0)
 
         appearance = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=12)
-        notebook.append_page(appearance, Gtk.Label(label="Indicators"))
+        notebook.append_page(appearance, Gtk.Label(label="_Indicators", use_underline=True))
         self.dots = Gtk.DrawingArea()
         self.dots.set_size_request(400, 110)
         self.dots.connect("draw", self.draw_dots)
@@ -158,11 +173,11 @@ class Configurator(Gtk.Application):
         grid = Gtk.Grid(column_spacing=18, row_spacing=12)
         appearance.pack_start(grid, False, False, 0)
         for column, side in enumerate(("left", "right"), 1):
-            grid.attach(Gtk.Label(label=f"{side.title()} hold"), column, 0, 1, 1)
             color = Gtk.ColorButton()
             color.set_title(f"{side.title()} indicator color")
             color.connect("color-set", self.update_preview)
             self.controls[f"{side}_color"] = color
+            grid.attach(self.mnemonic_label(f"_{side.title()} hold", color), column, 0, 1, 1)
             grid.attach(color, column, 1, 1, 1)
             for row, axis in ((2, "x"), (3, "y")):
                 spin = Gtk.SpinButton.new_with_range(-512, 512, 1)
@@ -170,10 +185,12 @@ class Configurator(Gtk.Application):
                 spin.connect("changed", self.update_edit_buttons)
                 self.controls[f"{side}_{axis}"] = spin
                 grid.attach(spin, column, row, 1, 1)
-        for row, label in enumerate(("Color", "Horizontal offset (px)", "Vertical offset (px)"), 1):
-            grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
-        self.add_spin(grid, 4, "Diameter (px)", "size", 8, 96, 1)
-        self.add_spin(grid, 5, "Opacity", "opacity", 0.05, 1, 0.05)
+        grid.attach(Gtk.Label(label="Color", xalign=0), 0, 1, 1, 1)
+        for row, label, key in ((2, "_Horizontal offset (px)", "left_x"),
+                                (3, "_Vertical offset (px)", "left_y")):
+            grid.attach(self.mnemonic_label(label, self.controls[key]), 0, row, 1, 1)
+        self.add_spin(grid, 4, "Dia_meter (px)", "size", 8, 96, 1)
+        self.add_spin(grid, 5, "_Opacity", "opacity", 0.05, 1, 0.05)
         note = Gtk.Label(label="Drag a dot to position it, or edit its offsets below.\n"
                          "Offsets locate each dot’s top-left from the pointer.\n"
                          "Actual size; distant dots may be outside the preview.", xalign=0)
@@ -181,19 +198,19 @@ class Configurator(Gtk.Application):
         appearance.pack_start(note, False, False, 0)
 
         row = Gtk.Box(spacing=12)
-        row.pack_start(Gtk.Label(label="Display backend"), False, False, 0)
         self.backend_control = Gtk.ComboBoxText()
         self.backend_control.append("x11", "X11 overlay")
         self.backend_control.append("gnome", "GNOME Shell extension")
         self.backend_control.set_active_id(self.backend)
         self.backend_control.connect("changed", self.update_preview)
+        row.pack_start(self.mnemonic_label("Display _backend", self.backend_control), False, False, 0)
         row.pack_start(self.backend_control, False, False, 0)
         outer.pack_start(row, False, False, 0)
         buttons = Gtk.Box(spacing=8)
-        for label, action in (("Reset defaults", "reset"), ("Discard edits", "discard"),
-                              ("Apply", "apply"),
-                              ("Start", "start"), ("Stop", "stop")):
-            button = Gtk.Button(label=label)
+        for label, action in (("Reset defa_ults", "reset"), ("_Discard edits", "discard"),
+                              ("_Apply", "apply"),
+                              ("_Start", "start"), ("Sto_p", "stop")):
+            button = Gtk.Button.new_with_mnemonic(label)
             self.action_buttons[action] = button
             button.connect("clicked", lambda _button, value=action: self.perform(value))
             buttons.pack_start(button, True, True, 0)
@@ -212,13 +229,19 @@ class Configurator(Gtk.Application):
             self.populate(DEFAULTS)
             self.status.set_text(f"Could not load settings: {error}. Reset defaults and Apply to replace them.")
 
+    @staticmethod
+    def mnemonic_label(text, widget):
+        label = Gtk.Label(label=text, use_underline=True, xalign=0)
+        label.set_mnemonic_widget(widget)
+        return label
+
     def add_spin(self, grid, row, label, key, low, high, step):
-        grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
         spin = Gtk.SpinButton.new_with_range(low, high, step)
         spin.set_digits(2 if key == "opacity" else 1 if step == 0.5 else 0)
         spin.connect("value-changed", self.update_preview)
         spin.connect("changed", self.update_edit_buttons)
         self.controls[key] = spin
+        grid.attach(self.mnemonic_label(label, spin), 0, row, 1, 1)
         grid.attach(spin, 1, row, 1, 1)
 
     def populate(self, settings):
@@ -478,10 +501,13 @@ class Configurator(Gtk.Application):
             self.remember_saved(committed, backend)
         self.set_busy(False)
         self.status.set_text(message)
-        if message.startswith("Could not start:"):
+        if message.startswith(("Could not start:", "Could not stop:")):
             self.present_window()
         if self.pending_quit:
             self.quit_safely()
+        elif self.pending_command is not None:
+            action, self.pending_command = self.pending_command, None
+            self.request_toggle(action)
         return GLib.SOURCE_REMOVE
 
     def check_child(self):
