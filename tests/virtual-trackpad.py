@@ -104,12 +104,14 @@ def main():
         pump(0.2)
         shot_window(app.window, args.output / "gtk-indicators.png")
         app.populate(values)
-        app.perform("start")
+        command = subprocess.Popen([str(PROJECT / "configure.sh"), "--start"])
+        wait(lambda: command.poll() is not None, "--start command forwarding")
+        assert command.returncode == 0
         wait(lambda: not app.busy, "Start worker")
         wait(lambda: app.child is not None and app.child.poll() is None, app.status.get_text())
         pump(1)
         assert app.child.poll() is None, app.status.get_text()
-        results.append("PASS: configurator Start installed a unique preset and launched real injection")
+        results.append("PASS: configurator --start installed a unique preset and launched real injection")
         duplicate = subprocess.run([str(PROJECT / "run.sh")], capture_output=True, text=True, timeout=5)
         assert duplicate.returncode != 0 and "already running" in duplicate.stderr, duplicate.stderr
         assert app.child.poll() is None

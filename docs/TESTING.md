@@ -313,6 +313,34 @@ Evidence:
 - [Successful follow-up live results](testing/edit-controls/live-results.txt) and [all six original live tests](testing/edit-controls/e2e-results.txt)
 - [Current UI dragged through the real input stack](testing/edit-controls/live-drag.png) and [actual 50%-opacity indicator](testing/edit-controls/live-translucent.png)
 
+## Configurator startup option
+
+On 2026-11-21, `make check`, `./tests/gtk-smoke.sh
+artifacts/configurator-start/gtk`, and `./tests/gnome-smoke.sh
+artifacts/configurator-start/gnome` passed. The GTK test now launches with
+`--tray --start`, confirms the window stays hidden, and forwards a second
+`--start` through D-Bus while a synthetic button is held. The child PID and hold
+must remain unchanged. It also checks Stop releases the hold, a normal launch
+reopens the window without enabling toggles, and a failed hidden start reveals
+its error window. Injection is mocked in this test.
+
+The GNOME tray-menu and GTK region screenshots in those artifact directories
+were visually inspected. The live virtual-trackpad test now invokes
+`configure.sh --start` to exercise command forwarding and real injection. The
+initial attempt was blocked before device creation by an existing configurator;
+after the user closed it, the follow-up run passed. It confirmed `--start`
+installed the unique test preset and launched real injection, all 40 region
+starts/cancellations, toggle-hold preview dragging, indicator pixels and 50%
+opacity, native tap-to-click, Stop/release, and saved settings across restarts.
+The unchanged-axis fallback limitation reproduced; the short-click extra native
+tap did not reproduce in this run. Cleanup stopped the test injector, destroyed
+the virtual device, removed its preset, and restored the pointer.
+
+Results and screenshots are retained under `artifacts/configurator-start/live/`.
+The preview-drag and translucent-indicator screenshots were visually inspected
+as well as checked by the test's assertions. Physical clickpad behavior remains
+outside the virtual-device test's coverage.
+
 ## Findings and remaining checks
 
 The live tests exposed a launcher race that mock tests could not: Input Remapper

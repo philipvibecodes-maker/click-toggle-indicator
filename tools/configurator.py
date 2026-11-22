@@ -32,7 +32,11 @@ PROJECT = Path(__file__).resolve().parents[1]
 class Configurator(Gtk.Application):
     def __init__(self, tray_only=False):
         super().__init__(application_id="org.personalutilities.ClickToggleConfigurator",
-                         flags=Gio.ApplicationFlags.FLAGS_NONE)
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.add_main_option("tray", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
+                             "Start with the settings window hidden", None)
+        self.add_main_option("start", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
+                             "Enable click toggles on launch", None)
         self.tray_only = tray_only
         self.child = None
         self.busy = False
@@ -77,6 +81,19 @@ class Configurator(Gtk.Application):
         if not self.tray_only or self.window.get_visible():
             self.present_window()
         self.tray_only = False
+
+    def do_command_line(self, command_line):
+        options = command_line.get_options_dict().end().unpack()
+        self.tray_only = options.get("tray", False)
+        self.activate()
+        if options.get("start", False):
+            if self.saved_settings is None:
+                # Do not overwrite an invalid settings file with fallback defaults.
+                self.present_window()
+                return 1
+            if not self.busy and (self.child is None or self.child.poll() is not None):
+                self.perform("start")
+        return 0
 
     def quit_signal(self):
         self.quit_safely()
@@ -461,6 +478,8 @@ class Configurator(Gtk.Application):
             self.remember_saved(committed, backend)
         self.set_busy(False)
         self.status.set_text(message)
+        if message.startswith("Could not start:"):
+            self.present_window()
         if self.pending_quit:
             self.quit_safely()
         return GLib.SOURCE_REMOVE
@@ -498,10 +517,6 @@ class Configurator(Gtk.Application):
 
 
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tray", action="store_true", help="start with the settings window hidden")
-    args = parser.parse_args()
     if os.environ.get("XDG_SESSION_TYPE", "x11") != "x11":
         sys.exit("The click-toggle input backend requires an X11 session.")
-    sys.exit(Configurator(args.tray).run([sys.argv[0]]))
+    sys.exit(Configurator().run(sys.argv))

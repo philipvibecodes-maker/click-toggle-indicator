@@ -297,7 +297,24 @@ def edit_checks():
 
 
 def steps():
+    yield lambda: not app.busy and app.child is not None
+    assert not app.window.get_visible(), "--tray --start opened the window"
+    subprocess.run(["xdotool", "key", "197"], check=True)
+    yield lambda: x11.button_down(3)
+    startup_pid = app.child.pid
+    remote = original_popen([str(configurator.PROJECT / "configure.sh"), "--tray", "--start"])
+    yield lambda: remote.poll() is not None
+    assert remote.returncode == 0
+    assert app.child.pid == startup_pid and x11.button_down(3), "Repeated --start restarted toggles"
+    assert not app.window.get_visible()
+    app.perform("stop")
+    yield lambda: not app.busy
+    assert app.child is None and not x11.button_down(3)
+    remote = original_popen([str(configurator.PROJECT / "configure.sh")])
+    yield lambda: remote.poll() is not None
+    assert remote.returncode == 0 and app.child is None, "Default launch enabled toggles"
     assert app.window.get_visible()
+    print("PASS: --tray --start, remote --start without restart, Stop release, and default launch without injection")
     yield from edit_checks()
     app.controls["boundary"].set_value(50)
     assert app.controls["boundary"].get_value() == 49.5
@@ -361,6 +378,11 @@ def steps():
     assert app.action_buttons["apply"].get_sensitive(), "Failed save lost the dirty state"
     assert configurator.SETTINGS_PATH.read_bytes() == saved
     assert preset.read_text() == '[{"unrelated": true}]\n'
+    app.window.close()
+    remote = original_popen([str(configurator.PROJECT / "configure.sh"), "--tray", "--start"])
+    yield lambda: remote.poll() is not None and not app.busy
+    assert app.child is None and app.window.get_visible(), "Hidden startup failure was not shown"
+    assert "Could not start:" in app.status.get_text()
     app.action_buttons["discard"].clicked()
     assert app.read_controls() == load_settings()
     assert not app.action_buttons["apply"].get_sensitive()
@@ -400,8 +422,7 @@ with tempfile.TemporaryDirectory() as directory, patch.object(remapper, "CONFIG_
         remapper, "find_group", return_value=SimpleNamespace(key="test", name="Test Touchpad")), patch.object(
         configurator, "subprocess", SimpleNamespace(Popen=spawn_daemon)):
     app.register(None)
-    app.activate()
     GLib.timeout_add(150, tick)
-    app.run([sys.argv[0]])
+    app.run([sys.argv[0], "--tray", "--start"])
 x11.close()
 sys.exit(1 if failed else 0)

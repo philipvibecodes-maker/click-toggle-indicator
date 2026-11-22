@@ -55,6 +55,12 @@ the same visibility as its daemon. It saves the selection and installs a narrowl
 scoped preset in your user configuration. It refuses to overwrite a different preset
 with the same name unless passed `--force`.
 
+Setup also installs a **Click Toggle Settings** application launcher in
+`${XDG_DATA_HOME:-~/.local/share}/applications`. Search for that name or
+**touchpad** in your application menu to open the configurator (the optional
+GTK/tray dependencies below are required). The launcher points to this checkout;
+rerun `./setup.sh` if you move it. Run setup as your ordinary desktop user.
+
 If more than one matching device exists, use one of the exact root-visible keys shown
 by setup (normally also shown in the Input Remapper GUI):
 
@@ -94,6 +100,13 @@ leaves the tray running; Ctrl+Q closes the configuration window the same way.
 The tray menu’s Quit releases held buttons and stops injection.
 `./configure.sh --tray` starts with the window hidden. Starting the configurator
 does not enable input injection until you choose Start.
+
+To enable click toggles immediately using your saved settings, use
+`./configure.sh --start`, or `./configure.sh --tray --start` to start in the tray.
+If the configurator is already open, `--start` enables its toggles without
+creating another instance; toggles that are already running are left running.
+You can also append `--start` to the desktop launcher's `Exec=` line.
+Startup errors appear in the settings window, including when using `--tray`.
 
 The **Click regions** tab previews the touchpad. Set where right click begins as a
 percentage from the left. Enable **Restrict right click to the bottom-right corner**
