@@ -1,16 +1,19 @@
 """Routing and loss-of-controller checks independent of physical hardware."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 import os
 from pathlib import Path
 import socket
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from evdev import AbsInfo, InputEvent, ecodes
-from forwarding_bridge import Router, peer_uid, seed_position
+from forwarding_bridge import Connection, Router, peer_uid, seed_position, serve
 from settings import DEFAULTS
 
 
@@ -137,6 +140,76 @@ class RoutingTests(unittest.TestCase):
                             (ecodes.ABS_MT_POSITION_X, 678), (ecodes.ABS_MT_TRACKING_ID, -1)):
             forward.write.assert_any_call(ecodes.EV_ABS, code, value)
         forward.syn.assert_called_once()
+
+
+@unittest.skipIf(os.getuid() == 0, "The forwarding bridge requires a desktop user")
+class DesktopSwitchTests(unittest.TestCase):
+    def test_inactive_login_cannot_open_touchpad(self):
+        with patch("forwarding_bridge.DesktopSession") as session, \
+                patch("forwarding_bridge.open_touchpads") as open_touchpads:
+            session.return_value.active.return_value = False
+            with self.assertRaisesRegex(RuntimeError, "active desktop login"):
+                serve(os.getuid(), "inactive test login")
+            open_touchpads.assert_not_called()
+
+    def test_switch_releases_grab_with_or_without_a_launcher(self):
+        for launcher_running in (True, False):
+            with self.subTest(launcher_running=launcher_running), ExitStack() as stack:
+                session_read, session_write = os.pipe()
+                source_read, source_write = os.pipe()
+                for fd in (session_read, session_write, source_read, source_write):
+                    stack.callback(os.close, fd)
+                session = stack.enter_context(patch("forwarding_bridge.DesktopSession")).return_value
+                session.id = b"test-login"
+                session.fd = session_read
+                session.active.return_value = True
+                session.lost_foreground.side_effect = lambda: bool(os.read(session_read, 1))
+                source = Mock(fd=source_read)
+                source.name = "Test touchpad"
+                source.fileno.return_value = source_read
+                source.capabilities.return_value = {ecodes.EV_ABS: []}
+                source.active_keys.return_value = []
+                source.read_one.return_value = None
+                stack.enter_context(patch("forwarding_bridge.open_touchpads", return_value=([source], source)))
+                uinput = stack.enter_context(patch("forwarding_bridge.UInput"))
+                uinput.return_value.__enter__.return_value.name = "Test clone"
+                stack.enter_context(patch("forwarding_bridge.signal.signal"))
+
+                key = f"session-switch-test-{os.getpid()}"
+                with ThreadPoolExecutor() as worker:
+                    bridge = worker.submit(serve, os.getuid(), key)
+                    controller = None
+                    try:
+                        deadline = time.monotonic() + 3
+                        while True:
+                            try:
+                                controller = Connection(key)
+                                break
+                            except ConnectionRefusedError:
+                                if bridge.done() or time.monotonic() >= deadline:
+                                    raise
+                                time.sleep(0.01)
+                        controller.request("enable", settings=DEFAULTS)
+                        self.assertTrue(controller.request("status")["grabbed"])
+                        if not launcher_running:
+                            controller.close()
+                            with closing(Connection(key)) as probe:
+                                status = probe.request("status")
+                                self.assertFalse(status["enabled"])
+                                self.assertTrue(status["grabbed"])
+                        os.write(session_write, b"1")
+                        bridge.result(timeout=3)
+                    finally:
+                        if controller is not None:
+                            controller.close()
+                        if not bridge.done():
+                            with closing(Connection(key)) as probe:
+                                probe.request("shutdown")
+                source.ungrab.assert_called_once()
+                source.close.assert_called_once()
+                self.assertEqual(uinput.return_value.__exit__.call_count, 2)
+                with self.assertRaises(ConnectionRefusedError):
+                    Connection(key)
 
 
 class LauncherLossTests(unittest.TestCase):

@@ -7,8 +7,9 @@ cannot reliably distinguish them.
 
 ## 1. Persistent evdev/uinput bridge + X11 grab + XTEST (implemented)
 
-A session-user forwarding process retains its evdev grabs and virtual touchpad
-across enable, disable, and settings changes. A privileged startup opens the
+A forwarding process retains its evdev grabs and virtual touchpad across
+enable, disable, and settings changes while the user's graphical login is in
+the foreground. A privileged startup opens the
 selected Input Remapper device group, creates its uinput devices, then drops to
 the invoking user's UID/GID with supplementary groups cleared. Each switch or
 position event node keeps its own clone, capabilities, properties, and identity;
@@ -41,10 +42,12 @@ The launcher waits for X11 to enumerate the clone and for the indicator to signa
 that its key grabs are ready before enabling click translation. Closing the mode
 connection restores native clicks. A lifetime pipe from launcher to indicator
 releases XTEST holds even after launcher SIGKILL; bridge loss also stops the
-indicator. Explicit `forwarding_bridge.py --shutdown` destroys idle devices.
-Unplugging the source or overflowing its evdev queue ends forwarding and releases
-the grabs rather than continuing with incomplete contact state. Start again after
-reconnecting the device; automatic hotplug recovery is not implemented.
+indicator. The bridge monitors the local graphical login through logind and
+releases the physical trackpad as soon as that login loses the foreground, even
+after the mode lease has ended. Explicit `forwarding_bridge.py --shutdown`
+destroys idle devices. Unplugging the source or overflowing its evdev queue also
+ends forwarding and releases the grabs. Start again after returning to the
+desktop or reconnecting the device.
 
 The legacy Input Remapper preset and D-Bus helpers remain available for comparison
 and legacy tests; normal Start/Stop no longer calls them. The old startup approach

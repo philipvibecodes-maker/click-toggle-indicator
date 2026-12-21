@@ -3,12 +3,13 @@
 
 Only device creation/opening needs privilege. The event loop and its private
 control socket run as the desktop user. Losing the controller restores native
-clicks without replacing the forwarded touchpad.
+clicks. Losing the foreground desktop releases the physical device.
 """
 
 import argparse
 import array
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -38,6 +39,46 @@ def address(uid, key):
 def peer_uid(connection):
     return struct.unpack("3i", connection.getsockopt(
         socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+
+
+class DesktopSession:
+    """Watch the user's graphical login, including when launched by a user service."""
+
+    def __init__(self, uid, stack):
+        self.login = ctypes.CDLL("libsystemd.so.0")
+        self.free = ctypes.CDLL(None).free
+        self.free.argtypes = (ctypes.c_void_p,)
+        self.free.restype = None
+        self.monitor = ctypes.c_void_p()
+        if self.login.sd_login_monitor_new(b"session", ctypes.byref(self.monitor)) < 0:
+            raise RuntimeError("Could not watch desktop sessions through systemd-logind")
+        self.login.sd_login_monitor_unref.restype = ctypes.c_void_p
+        stack.callback(self.login.sd_login_monitor_unref, self.monitor)
+        self.fd = self.login.sd_login_monitor_get_fd(self.monitor)
+        if self.fd < 0:
+            raise RuntimeError("Could not watch desktop session changes")
+
+        self.id = self.login_string(self.login.sd_uid_get_display, ctypes.c_uint(uid))
+        if self.id is None:
+            raise RuntimeError("No graphical login found for the forwarding bridge")
+        if self.login_string(self.login.sd_session_get_seat, self.id) is None:
+            raise RuntimeError("The graphical login does not own a local seat")
+
+    def login_string(self, query, argument):
+        result = ctypes.c_char_p()
+        if query(argument, ctypes.byref(result)) < 0:
+            return None
+        try:
+            return result.value
+        finally:
+            self.free(result)
+
+    def active(self):
+        return self.login_string(self.login.sd_session_get_state, self.id) == b"active"
+
+    def lost_foreground(self):
+        # Flush before checking state so a concurrent update stays observable.
+        return self.login.sd_login_monitor_flush(self.monitor) < 0 or not self.active()
 
 
 class Router:
@@ -174,6 +215,9 @@ def serve(uid, key):
     elif os.getuid() != uid:
         raise RuntimeError("Cannot serve a different user")
     with contextlib.ExitStack() as stack:
+        session = DesktopSession(uid, stack)
+        if not session.active():
+            raise RuntimeError("Start the forwarding bridge from the active desktop login")
         listener = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET))
         # Bind before creating devices: concurrent first starts cannot create
         # competing clones. The kernel removes this abstract socket on exit.
@@ -218,6 +262,7 @@ def serve(uid, key):
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(signum, stop)
         selector = stack.enter_context(selectors.DefaultSelector())
+        selector.register(session.fd, selectors.EVENT_READ)
         selector.register(listener, selectors.EVENT_READ)
         for source in sources:
             selector.register(source, selectors.EVENT_READ)
@@ -233,8 +278,11 @@ def serve(uid, key):
             client.close()
 
         def grab_if_idle():
-            nonlocal router
-            if grabbed or owner is None or any(source.active_keys() for source in sources):
+            nonlocal router, running
+            if not running or grabbed or owner is None or any(source.active_keys() for source in sources):
+                return
+            if not session.active():
+                running = False
                 return
             # First handoff waits for lifted contacts, while the original pad
             # still works. Warm changes never release or retake these grabs.
@@ -259,6 +307,9 @@ def serve(uid, key):
         try:
             while running:
                 ready = selector.select(0.25)
+                if (any(selected.fd == session.fd for selected, _mask in ready)
+                        and session.lost_foreground()):
+                    break
                 pending = []
                 for selected, _mask in ready:
                     if selected.fileobj in sources:
@@ -277,7 +328,7 @@ def serve(uid, key):
                         client.setblocking(False)
                         clients.add(client)
                         selector.register(client, selectors.EVENT_READ)
-                    elif selected.fileobj in sources:
+                    elif selected.fd == session.fd or selected.fileobj in sources:
                         continue
                     else:
                         client = selected.fileobj
@@ -293,6 +344,7 @@ def serve(uid, key):
                             if command == "status":
                                 response = {"pid": os.getpid(), "forwarded": forward.name,
                                             "keyboard": keyboard.name,
+                                            "session": session.id.decode(),
                                             "devices": [output.name for output in forwards.values()],
                                             "enabled": owner is not None, "grabbed": bool(grabbed)}
                             elif command == "enable":
@@ -325,12 +377,14 @@ def serve(uid, key):
                             disconnect(client)
                 grab_if_idle()
         finally:
-            router.release()
-            for client in list(clients):
-                disconnect(client)
-            for source in grabbed:
-                with contextlib.suppress(OSError):
-                    source.ungrab()
+            try:
+                router.release()
+            finally:
+                for source in grabbed:
+                    with contextlib.suppress(OSError):
+                        source.ungrab()
+                for client in clients:
+                    client.close()
 
 
 class Connection:
@@ -361,9 +415,22 @@ class Connection:
 
 def connect_or_start(key, cancelled=lambda: False):
     try:
-        return Connection(key)
+        connection = Connection(key)
     except (ConnectionRefusedError, FileNotFoundError):
         pass
+    else:
+        try:
+            if connection.request("status").get("session"):
+                return connection
+            # An idle bridge from an older checkout can still hold the grab.
+            # Its shutdown command refuses while another launcher owns it.
+            connection.request("shutdown")
+            if connection.socket.recv(1):
+                raise RuntimeError("The previous forwarding bridge did not exit")
+        except BaseException:
+            connection.close()
+            raise
+        connection.close()
     command = ["/usr/bin/python3", str(Path(__file__).resolve()), "--serve", str(os.getuid()), key]
     # Most desktops restrict raw evdev access. Authorization is needed only
     # for the first bridge, never for later mode changes.

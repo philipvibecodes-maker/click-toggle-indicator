@@ -27,7 +27,7 @@ clicks. Start, Stop, and Apply retain the same virtual trackpad and its settings
 
 ## Requirements
 
-- an Ubuntu **X11** session (not Wayland);
+- an active local Ubuntu **X11** session managed by systemd-logind;
 - Input Remapper (device discovery and legacy presets), `python3-evdev`, `pkexec`,
   `xinput`, `gcc`, `make`, `pkg-config`, and Python 3;
 - development packages for Xlib, XInput, XTest, XFixes, Xext, and Xrender.
@@ -94,10 +94,11 @@ device handoff or authorization. Stop any older `run.sh` instance before using t
 new launcher; another remapper must not grab the same physical trackpad.
 
 Stop with Ctrl-C. The launcher releases held buttons and restores ordinary clicks.
-The forwarding process remains ready even after the configurator quits. Its local
-control socket accepts only your user, with one active launcher per touchpad;
-losing that connection restores ordinary clicks. To explicitly destroy the retained
-devices and return to the physical trackpad, stop toggles and run:
+The forwarding process stays ready while your desktop is in the foreground, even
+after the configurator quits. Switching users or logging out releases the
+physical trackpad and removes the forwarded devices. Start again when you
+return to your desktop. To release the physical trackpad before leaving your
+session, stop toggles and run:
 
 ```sh
 /usr/bin/python3 tools/forwarding_bridge.py --shutdown
@@ -105,6 +106,8 @@ devices and return to the physical trackpad, stop toggles and run:
 
 The next Start then needs a fresh bridge. The first setup/device handoff can still
 take time; subsequent mode and settings changes do not recreate the trackpad.
+If a bridge from an older checkout still has the trackpad, use the shutdown
+command from the account that started it after stopping that account's toggles.
 
 The indicator is translucent blue by default. Customize it by passing daemon options
 through the launcher:
@@ -127,8 +130,7 @@ On GNOME, enable the Ubuntu AppIndicators extension (package
 `gnome-shell-extension-appindicator`) so the tray icon is visible. The tray menu
 opens **Configure…**, starts/stops toggles, and quits. Closing the settings window
 leaves the tray running; Ctrl+Q closes the configuration window the same way.
-The tray menu’s Quit releases held buttons and restores ordinary clicks while
-retaining the forwarding device.
+The tray menu’s Quit releases held buttons and restores ordinary clicks.
 `./configure.sh --tray` starts with the window hidden. Starting the configurator
 does not start the forwarding bridge until you choose Start.
 

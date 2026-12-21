@@ -554,3 +554,17 @@ Retained evidence (indicator images also visually inspected):
 - [X11 held indicator](testing/persistent-forwarding/x11-right-held.png)
   and [translucent indicator](testing/persistent-forwarding/x11-translucent.png)
 - [GNOME held indicator](testing/persistent-forwarding/gnome-right-held.png)
+
+## Desktop user switching
+
+The forwarding bridge now watches the graphical login that owns its trackpad
+grab. `make check` covers refusal to open the device in an inactive login and
+release of the grab and clone devices when the login leaves the foreground,
+both with a live launcher and after its connection closes. Those regression
+tests use a simulated session event and mock devices. The host's logind session
+lookup correctly distinguished the two current accounts on the same seat.
+
+The private GTK and GNOME suites passed. The live split-node multitouch run
+stalled at the initial `pkexec` authorization, before the bridge grabbed the
+test device. A physical click-and-drag and a tap-and-drag after switching
+between two users still need hands-on verification.
